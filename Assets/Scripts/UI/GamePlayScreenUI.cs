@@ -182,48 +182,49 @@ public class GamePlayScreenUI : MonoBehaviour
     //    }
     //}
 
-    public void TriggerLevelFailedScoreboard()
+    bool retryOpen;
+    bool failureShown;
+    float rewardWaitRemaining;
+    LevelPlayInterstitialAd failureAd;
+    LevelPlayRewardedAd reviveAd;
+    bool rewardPending;
+
+    private bool FinishRetry()
     {
-        //triggered with next button
-
-        if(retryCountdownCoroutine!=null)
+        if (!retryOpen) return false;
+        retryOpen = false;
+        if (retryCountdownCoroutine != null)
             StopCoroutine(retryCountdownCoroutine);
-
-#if UNITY_ANDROID && !UNITY_EDITOR //check interstitial ad condition
-        
-        SaveLoadManager.Instance.playerProfile.interStitialAdCount++;
-
-        if (SaveLoadManager.Instance.CheckInterstitialAdCondition())
-        {
-            var IronSourceInstance = IronSourceAdManager.Instance;
-            if (IronSourceInstance.IsInterstitialAdReady())
-            {
-                IronSourceInstance.ShowInterstitialAd();
-                IronSourceInstance.interstitialAd.OnAdClosed += InterstitialOnAdClosedEvent;
-                IronSourceInstance.interstitialAd.OnAdDisplayFailed += InterstitialAd_OnAdDisplayFailed; ;
-                IronSourceInstance.interstitialAd.OnAdLoadFailed += InterstitialAd_OnAdLoadFailed;
-                return;
-            }
-            else
-            {
-                Debug.Log("android - interstitial ad not ready");
-            }
-        }  
-
-#endif
-        Debug.Log("showing level failed leaderboard without ad");
-
-        LevelFailedLeaderBoard();
-
+        retryCountdownCoroutine = null;
+        ClearReviveAd();
+        return true;
     }
 
-    private void InterstitialAd_OnAdLoadFailed(LevelPlayAdError obj)
+    public void TriggerLevelFailedScoreboard()
     {
-        //incase ad load fails , continue with level complete
-        Debug.Log("level end interstitial ad display failed");
+        if (!FinishRetry()) return;
+        failureShown = true;
+#if UNITY_ANDROID && !UNITY_EDITOR
+        SaveLoadManager.Instance.playerProfile.interStitialAdCount++;
+#endif
+        // The scoreboard must be ready even if the SDK silently skips the ad.
         LevelFailedLeaderBoard();
+#if UNITY_ANDROID && !UNITY_EDITOR
+        TryShowFailureAd();
+#endif
+    }
 
-        IronSourceAdManager.Instance.interstitialAd.OnAdLoadFailed -= InterstitialAd_OnAdLoadFailed;
+    private void TryShowFailureAd()
+    {
+        var ads = IronSourceAdManager.Instance;
+        if (!ads || ads.NoAdsPurchased || ads.interstitialAd == null ||
+            !SaveLoadManager.Instance.CheckInterstitialAdCondition() || !ads.IsInterstitialAdReady())
+            return;
+
+        failureAd = ads.interstitialAd;
+        failureAd.OnAdClosed += InterstitialOnAdClosedEvent;
+        failureAd.OnAdDisplayFailed += InterstitialAd_OnAdDisplayFailed;
+        ads.ShowInterstitialAd();
     }
 
     private void LevelFailedLeaderBoard()
@@ -233,7 +234,7 @@ public class GamePlayScreenUI : MonoBehaviour
         retryScreen.SetActive(false);
         nextLevelButton.SetActive(false);
         ScoreboardScreen.SetActive(true);
-        ScoreboardScreen.transform.DOScale(Vector3.one, 0.3f).SetEase(Ease.OutBounce);
+        ScoreboardScreen.transform.DOScale(Vector3.one, 0.3f).SetEase(Ease.OutBounce).SetUpdate(true);
         CurrencyManager.ToggleCurrencyPanel(true);
         DOVirtual.DelayedCall(0.3f, () =>
         {
@@ -243,37 +244,36 @@ public class GamePlayScreenUI : MonoBehaviour
         LevelManager.Instance.LevelFailStatsToProfile();
         SaveLoadManager.Instance.SaveGame();
     }
-#pragma warning disable 0618
-    private void InterstitialAd_OnAdDisplayFailed(LevelPlayAdDisplayInfoError obj)
+    private void ClearFailureAd()
     {
-        //incase ad load fails , continue with level complete
-        Debug.Log("level end interstitial ad display failed");
-        LevelFailedLeaderBoard();
-
-        IronSourceAdManager.Instance.interstitialAd.OnAdDisplayFailed -= InterstitialAd_OnAdDisplayFailed;
+        if (failureAd == null) return;
+        failureAd.OnAdClosed -= InterstitialOnAdClosedEvent;
+        failureAd.OnAdDisplayFailed -= InterstitialAd_OnAdDisplayFailed;
+        failureAd = null;
     }
+
+    private void InterstitialAd_OnAdDisplayFailed(LevelPlayAdDisplayInfoError error)
+    {
+        ClearFailureAd();
+    }
+
     private void InterstitialOnAdClosedEvent(LevelPlayAdInfo info)
     {
+        ClearFailureAd();
         SaveLoadManager.Instance.playerProfile.interStitialAdCount = 0;
-
-        LevelFailedLeaderBoard();
-
+        SaveLoadManager.Instance.SaveGame();
         IronSourceAdManager.Instance.LoadInterstitialAd();
-        IronSourceAdManager.Instance.interstitialAd.OnAdClosed -= InterstitialOnAdClosedEvent;
     }
+
     Coroutine retryCountdownCoroutine;
     public void ShowRetryScreen()
     {
-        Debug.Log("show retry");
+        if (retryOpen || failureShown) return;
+        retryOpen = true;
         gameplayScreen.SetActive(false);
-
         GameManger.Instance.TogglePauseGame(true);
-        
-        if(SaveLoadManager.Instance.playerProfile.nanas <= CostToRespawn())
-        {
-            bananaRespawnButton.interactable = false;
-        }
-       
+        bananaRespawnButton.interactable = LevelManager.Instance.retryCount <= 3 &&
+            SaveLoadManager.Instance.playerProfile.nanas >= CostToRespawn();
         nanasCost.text = LevelManager.Instance.retryCount > 3 ? " " : CostToRespawn().ToString() + " Nanas";
 
         retryScreen.transform.localScale = Vector3.zero;
@@ -285,14 +285,22 @@ public class GamePlayScreenUI : MonoBehaviour
     private IEnumerator TriggerRetryCountDown()
     {
         float timer = retryCountDownDuration;
-        while(timer>0)
+        retryImageFill.fillAmount = 1f;
+        while (timer > 0f)
         {
-            retryImageFill.fillAmount = (float)timer/retryCountDownDuration;
-            timer-= Time.unscaledDeltaTime;
             yield return null;
+            if (rewardPending)
+            {
+                // Recover if the SDK accepts a request but sends no callbacks.
+                rewardWaitRemaining -= Time.unscaledDeltaTime;
+                if (rewardWaitRemaining > 0f) continue;
+                ClearReviveAd();
+            }
+            timer -= Time.unscaledDeltaTime;
+            retryImageFill.fillAmount = Mathf.Clamp01(timer / retryCountDownDuration);
         }
 
-        //
+        retryCountdownCoroutine = null;
         TriggerLevelFailedScoreboard();
     }
     private int CostToRespawn()
@@ -301,59 +309,86 @@ public class GamePlayScreenUI : MonoBehaviour
     }
     public void RespawnViaBananas()
     {
-        if (retryCountdownCoroutine != null)
-            StopCoroutine(retryCountdownCoroutine);
+        if (!retryOpen || rewardPending || LevelManager.Instance.retryCount > 3) return;
+        int cost = CostToRespawn();
+        if (SaveLoadManager.Instance.playerProfile.nanas < cost || !FinishRetry()) return;
 
-        //current cost to respawn
-        var cost = CostToRespawn();
-
-        //decrement cost from player profile & respawn
-
-        if(SaveLoadManager.Instance.playerProfile.nanas>= cost)
-        {
-            SaveLoadManager.Instance.playerProfile.nanas -= cost;
-            retryScreen.SetActive(false);
-            gameplayScreen.SetActive(true);
-            GameManger.Instance.TogglePauseGame(false);
-            LevelManager.Instance.BananaRespawn();
-            
-        }
-
-        //check for retryCount
-        if (LevelManager.Instance.retryCount > 3)
-        {
-            //disable banana retry button interactable 
-            bananaRespawnButton.interactable = false;
-        }
+        SaveLoadManager.Instance.playerProfile.nanas -= cost;
+        ResumeGameplay();
+        LevelManager.Instance.BananaRespawn();
         SaveLoadManager.Instance.SaveGame();
     }
-    public void RespawnViaAd()
-    {
-        if (retryCountdownCoroutine != null)
-            StopCoroutine(retryCountdownCoroutine);
 
-#if UNITY_EDITOR
-        //allow free respawn in editor , bcoz no test ads
+    private void ResumeGameplay()
+    {
         retryScreen.SetActive(false);
         gameplayScreen.SetActive(true);
         GameManger.Instance.TogglePauseGame(false);
+    }
+
+    public void RespawnViaAd()
+    {
+        if (!retryOpen || rewardPending) return;
+#if UNITY_EDITOR
+        RevivePlayer();
+#elif UNITY_ANDROID
+        RequestReviveAd();
+#endif
+    }
+
+    private void RequestReviveAd()
+    {
+        var ads = IronSourceAdManager.Instance;
+        if (!ads || ads.rewardedAd == null) return;
+        if (!ads.IsRewardedAdReady())
+        {
+            ads.LoadRewardedAd();
+            return;
+        }
+
+        ClearReviveAd();
+        reviveAd = ads.rewardedAd;
+        rewardPending = true;
+        rewardWaitRemaining = 120f;
+        reviveAd.OnAdRewarded += RewardedAd_OnAdRewarded;
+        reviveAd.OnAdClosed += ReviveAdClosed;
+        reviveAd.OnAdDisplayFailed += ReviveAdFailed;
+        ads.ShowRewardedAd();
+    }
+
+    private void ReviveAdClosed(LevelPlayAdInfo info)
+    {
+        // A reward can arrive after close. Keep listening until retry resolves.
+        rewardPending = false;
+    }
+
+    private void ReviveAdFailed(LevelPlayAdDisplayInfoError error)
+    {
+        ClearReviveAd();
+    }
+
+    private void ClearReviveAd()
+    {
+        rewardPending = false;
+        if (reviveAd == null) return;
+        reviveAd.OnAdRewarded -= RewardedAd_OnAdRewarded;
+        reviveAd.OnAdClosed -= ReviveAdClosed;
+        reviveAd.OnAdDisplayFailed -= ReviveAdFailed;
+        reviveAd = null;
+    }
+
+    private void RevivePlayer()
+    {
+        if (!FinishRetry()) return;
+        ResumeGameplay();
         LevelManager.Instance.TriggerPlayerRespawn();
         LevelManager.Instance.adRespawnCount++;
-#elif UNITY_ANDROID
-        //trigger rewarded ad  here
-        IronSourceAdManager.Instance.ShowRewardedAd();
-        IronSourceAdManager.Instance.rewardedAd.OnAdRewarded += RewardedAd_OnAdRewarded;
-#endif
     }
 
     private void RewardedAd_OnAdRewarded(LevelPlayAdInfo arg1, LevelPlayReward arg2)
     {
-        retryScreen.SetActive(false);
-        gameplayScreen.SetActive(true);
-        GameManger.Instance.TogglePauseGame(false);
-        LevelManager.Instance.TriggerPlayerRespawn();
-        LevelManager.Instance.adRespawnCount++;
-
+        if (!retryOpen) return;
+        RevivePlayer();
         FirebaseAnalyticsManager.Instance.LogEvent("No. of Retries in Level", new Dictionary<string, object>
     {
         { "screen", "GAME" },
@@ -366,9 +401,6 @@ public class GamePlayScreenUI : MonoBehaviour
         { "screen", "GAME"},
         {"level", LevelManager.Instance.levelIndex+1 }
     });
-
-        IronSourceAdManager.Instance.rewardedAd.OnAdRewarded -= RewardedAd_OnAdRewarded;
-
     }
 
 
@@ -517,6 +549,8 @@ public class GamePlayScreenUI : MonoBehaviour
     }
     private void OnDisable()
     {
+        ClearFailureAd();
+        ClearReviveAd();
         UpdateMidAirJumpUI -= UpdateDashAbilityUI;
 
         bananaRespawnButton.onClick.RemoveListener(RespawnViaBananas);

@@ -20,8 +20,6 @@ public class DebugCheat : MonoBehaviour
     {
         var saveloadManagerInstance = SaveLoadManager.Instance;
 
-        
-
         for (int i = 0; i < amount; i++)
         {
             if (!saveloadManagerInstance.IsInventorySlotAvailable())
@@ -56,15 +54,21 @@ public class DebugCheat : MonoBehaviour
             creatureChain.AddToChain(creatureType, sprite);
         }
     }
-    // Start is called once before the first execution of Update after the MonoBehaviour is created
-    void Start()
+    [ConsoleMethod("ResetNoAds", "Resets no ads purchase")]
+    public static void ResetIAPPurchases()
     {
-        
-    }
-
-    // Update is called once per frame
-    void Update()
-    {
-        
+        var purchases = PurchaseManager.Instance;
+        if (!purchases || purchases.myStoreController == null)
+        {
+            Debug.LogWarning("RestoreIAP: Unity IAP is not ready. Try again after initialization.");
+            return;
+        }
+        if (!IronSourceAdManager.Instance)
+        {
+            Debug.LogWarning("RestoreIAP: Ad manager is not ready.");
+            return;
+        }
+        //temporarily disable ads purchase for testing
+        IronSourceAdManager.Instance.NoAdsPurchased = false;
     }
 }

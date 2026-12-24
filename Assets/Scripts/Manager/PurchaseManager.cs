@@ -53,20 +53,18 @@ public class PurchaseManager : MonoBehaviour, IDetailedStoreListener
         CheckNonConsumableReceipt();
     }
 
-    private void CheckNonConsumableReceipt()
+    public bool CheckNonConsumableReceipt()
     {
-        if(myStoreController != null)
-        {
-            var product = myStoreController.products.WithID(noAdsPurchaseItem.id);
-            if(product != null)
-            {
-                if(product.hasReceipt)
-                {
-                    //remove ads, update in adManager
-                    IronSourceAdManager.Instance.NoAdsPurchased = true;
-                }
-            }
-        }
+        if (myStoreController == null || !IronSourceAdManager.Instance)
+            return false;
+
+        var product = myStoreController.products.WithID(noAdsPurchaseItem.id);
+        if (product == null || product.definition.type != ProductType.NonConsumable || !product.hasReceipt)
+            return false;
+
+        IronSourceAdManager.Instance.NoAdsPurchased = true;
+        FindAnyObjectByType<MainMenuUI>()?.DisableNoAdsButton();
+        return true;
     }
     public PurchaseProcessingResult ProcessPurchase(PurchaseEventArgs purchaseEvent)
     {

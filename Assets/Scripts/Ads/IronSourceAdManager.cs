@@ -18,10 +18,10 @@ public class IronSourceAdManager : MonoBehaviour
     public bool adPanelActive;
 
 #if UNITY_ANDROID && !UNITY_EDITOR
-    string appKey = "21c87ea5d";
-    string bannerAdUnitId = "rq9jn6t8h4mdqh43";
-    string interstitialAdUnitId = "wgtkbxwatw27k8bb";
-    string rewardedAdUnitId = "jy008whzgkdtz97k";
+    string appKey = "85460dcd";
+    string bannerAdUnitId = "thnfvcsog13bhn08";
+    string interstitialAdUnitId = "aeyqi3vqlv6o8sh9";
+    string rewardedAdUnitId = "76yy3nay3ceui2a3";
 #else
     string appKey = "unexpected_platform";
     string bannerAdUnitId = "unexpected_platform";
