@@ -1,4 +1,4 @@
-﻿
+
 using DG.Tweening;
 using System;
 using System.Collections;
@@ -197,63 +197,73 @@ public class PipePlatform : MonoBehaviour, IPoundable
         rb.linearVelocity = Vector2.zero;
         rb.gravityScale = 0f;
 
-        // Sort bottom → top
-        List<Vector3Int> cells = new List<Vector3Int>(cachedTiles.Keys);
-        cells.Sort((a, b) => a.y.CompareTo(b.y));
-
-        // Group rows
-        Dictionary<int, List<Vector3Int>> rows = new Dictionary<int, List<Vector3Int>>();
-
-        int lowestY = int.MaxValue;
-
-        foreach (var cell in cells)
+        // Keep collisions with restored tiles from pushing the player off the path.
+        bool wasSimulated = rb.simulated;
+        rb.simulated = false;
+        try
         {
-            if (!rows.ContainsKey(cell.y))
-                rows[cell.y] = new List<Vector3Int>();
+            Vector3 start = snapPoint.position;
+            Vector3 destination = targetPos.position;
+            player.transform.position = start;
 
-            rows[cell.y].Add(cell);
-
-            if (cell.y < lowestY)
-                lowestY = cell.y;
-        }
-
-        // Snap player to bottom row start
-        //Vector3 playerStart = groundTilemap.GetCellCenterWorld(
-        //    new Vector3Int(groundTilemap.WorldToCell(player.transform.position).x, lowestY, 0)
-        //);
-        Vector3 playerStart = snapPoint.position;
-
-        player.transform.position = playerStart;
-
-        // Process rows
-        foreach (var row in rows)
-        {
-            //Debug.Break();
-            // Spawn tiles
-            foreach (var cellPos in row.Value)
+            var rows = new SortedDictionary<int, List<Vector3Int>>();
+            foreach (var cell in cachedTiles.Keys)
             {
-                var data = cachedTiles[cellPos];
-
-                Vector3 targetPos = groundTilemap.GetCellCenterWorld(cellPos);
-                Vector3 spawnPos = targetPos + Vector3.down * 20f+ Vector3.right * UnityEngine.Random.Range(-10f,10f);
-
-                GameObject chunk = Instantiate(breakableTileChunk, spawnPos, Quaternion.identity);
-
-                if (data.sprite != null)
-                    chunk.GetComponent<SpriteRenderer>().sprite = data.sprite;
-
-                StartCoroutine(MoveChunkToPosition(chunk, targetPos, cellPos, data.tile));
+                if (!rows.TryGetValue(cell.y, out var row))
+                    rows.Add(cell.y, row = new List<Vector3Int>());
+                row.Add(cell);
             }
 
-            // Move player UP one tile (THIS is the key)
-            Vector3 nextPos = player.transform.position + Vector3.up * (groundTilemap.cellSize.y + 1f);
-            //Vector3 nextPos = targetPos.position;
-            StartCoroutine(MovePlayer(player.transform, nextPos));
+            var chunks = new List<(Transform visual, Vector3 from, Vector3 to)>();
+            int completedRows = 0;
+            foreach (var row in rows.Values)
+            {
+                chunks.Clear();
+                foreach (var cell in row)
+                {
+                    Vector3 to = groundTilemap.GetCellCenterWorld(cell);
+                    Vector3 from = to + Vector3.down * 20f + Vector3.right * UnityEngine.Random.Range(-10f, 10f);
+                    var chunk = Instantiate(breakableTileChunk, from, Quaternion.identity);
+                    chunk.GetComponent<Rigidbody2D>().simulated = false;
+                    var sprite = cachedTiles[cell].sprite;
+                    if (sprite != null)
+                        chunk.GetComponent<SpriteRenderer>().sprite = sprite;
+                    chunks.Add((chunk.transform, from, to));
+                }
 
-            yield return new WaitForSeconds(riseRowDelay);
+                // One clock drives both the row and its fraction of the entire trip.
+                float elapsed = 0f;
+                while (elapsed < riseRowDelay)
+                {
+                    yield return null;
+                    elapsed = Mathf.Min(elapsed + Time.deltaTime, riseRowDelay);
+                    float eased = Mathf.SmoothStep(0f, 1f, elapsed / riseRowDelay);
+                    player.transform.position = Vector3.Lerp(start, destination, (completedRows + eased) / rows.Count);
+                    foreach (var chunk in chunks)
+                    {
+                        chunk.visual.position = Vector3.Lerp(chunk.from, chunk.to, eased);
+                        chunk.visual.rotation = Quaternion.Euler(0f, 0f, 720f * elapsed);
+                        chunk.visual.localScale = Vector3.one * Mathf.Lerp(0.8f, 1.1f, eased);
+                    }
+                }
+
+                foreach (var cell in row)
+                {
+                    groundTilemap.SetTile(cell, cachedTiles[cell].tile);
+                    SoundManager.Instance.PlayTileRegroupSFx();
+                }
+                foreach (var chunk in chunks)
+                    Destroy(chunk.visual.gameObject);
+                completedRows++;
+            }
+
+            player.transform.position = destination;
+            rb.position = destination;
         }
-
-        StartCoroutine(MovePlayer(player.transform, targetPos.position));
+        finally
+        {
+            rb.simulated = wasSimulated;
+        }
         cachedTiles.Clear();
 
         lightSprite.SetActive(false);
@@ -280,59 +290,6 @@ public class PipePlatform : MonoBehaviour, IPoundable
         LevelManager.Instance.InDungeon = false;
         LevelManager.Instance.startLevelTimer = true; //continue level timer
     }
-    IEnumerator MovePlayer(Transform player, Vector3 targetPos)
-    {
-        float duration = 0.12f;
-        float t = 0f;
-
-        Vector3 start = player.position;
-
-        while (t < 1f)
-        {
-            t += Time.deltaTime / duration;
-
-            float eased = Mathf.SmoothStep(0, 1, t);
-
-            player.position = Vector3.Lerp(start, targetPos, eased);
-
-            yield return null;
-        }
-
-        player.position = targetPos;
-    }
-    IEnumerator MoveChunkToPosition(GameObject chunk, Vector3 targetPos, Vector3Int cellPos, TileBase tile)
-    {
-        float duration = UnityEngine.Random.Range(0.2f,0.3f);
-        float t = 0f;
-
-        Vector3 startPos = chunk.transform.position;
-
-        while (t < 1f)
-        {
-            t += Time.deltaTime / duration;
-
-            float eased = Mathf.SmoothStep(0, 1, t);
-
-            chunk.transform.position = Vector3.Lerp(startPos, targetPos, eased);
-
-            // Rotate while moving (nice polish)
-            chunk.transform.Rotate(0, 0, 720 * Time.deltaTime);
-
-            float scale = Mathf.Lerp(0.8f, 1.1f, eased);
-            chunk.transform.localScale = Vector3.one * scale;
-
-            yield return null;
-        }
-
-        chunk.transform.position = targetPos;
-
-        // Restore tile
-        groundTilemap.SetTile(cellPos, tile);
-        SoundManager.Instance.PlayTileRegroupSFx();
-
-        Destroy(chunk);
-    }
-
     private void OnTriggerEnter2D(Collider2D collision)
     {
         if (collision.TryGetComponent<PlayerController>(out var player))
